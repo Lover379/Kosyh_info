@@ -1,26 +1,48 @@
 import pandas as pd
+import sqlite3
 
 availability = pd.read_excel('23.03.xlsx', sheet_name='наличие')
 marks = pd.read_excel('23.03.xlsx', sheet_name='марки')
 dealers = pd.read_excel('23.03.xlsx', sheet_name='дилеры')
 
-availability['Дата'] = pd.to_datetime(availability['Дата'])
+availability.columns = ['id_oper', 'date', 'id_car', 'id_dealer', 'qty', 'type']
+marks.columns = ['id_car', 'category', 'name']
+dealers.columns = ['id_dealer', 'address', 'director']
 
-moscow_dealers = dealers[dealers['Адрес'].str.contains('Москва')]['ID дилера'].tolist()
-domestic_cars = marks[marks['Категория'] == 'Отечественные автомобили']['ID машины'].tolist()
+conn = sqlite3.connect(':memory:')
 
-def stock_on_date(date):
-    ops = availability[
-        (availability['Дата'] <= date) &
-        (availability['ID дилера'].isin(moscow_dealers)) &
-        (availability['ID машины'].isin(domestic_cars))
-    ]
-    received = ops[ops['Тип операции'] == 'Поступило дилеру']['Количество'].sum()
-    sold = ops[ops['Тип операции'] == 'Отдано покупателю']['Количество'].sum()
-    return received - sold
+availability.to_sql('availability', conn, index=False, if_exists='replace')
+marks.to_sql('marks', conn, index=False, if_exists='replace')
+dealers.to_sql('dealers', conn, index=False, if_exists='replace')
 
-stock_2021 = stock_on_date('2021-01-01')
-stock_2022 = stock_on_date('2022-01-01')
-result = stock_2022 - stock_2021
+query = '''
+SELECT 
+    (SELECT COALESCE(SUM(qty), 0) FROM availability 
+     WHERE date <= '2022-01-01' 
+     AND id_dealer IN (SELECT id_dealer FROM dealers WHERE address LIKE '%Москва%')
+     AND id_car IN (SELECT id_car FROM marks WHERE category = 'Отечественные автомобили')
+     AND type = 'Поступило дилеру')
+    -
+    (SELECT COALESCE(SUM(qty), 0) FROM availability 
+     WHERE date <= '2022-01-01' 
+     AND id_dealer IN (SELECT id_dealer FROM dealers WHERE address LIKE '%Москва%')
+     AND id_car IN (SELECT id_car FROM marks WHERE category = 'Отечественные автомобили')
+     AND type = 'Отдано покупателю')
+    -
+    ((SELECT COALESCE(SUM(qty), 0) FROM availability 
+     WHERE date <= '2021-01-01' 
+     AND id_dealer IN (SELECT id_dealer FROM dealers WHERE address LIKE '%Москва%')
+     AND id_car IN (SELECT id_car FROM marks WHERE category = 'Отечественные автомобили')
+     AND type = 'Поступило дилеру')
+    -
+    (SELECT COALESCE(SUM(qty), 0) FROM availability 
+     WHERE date <= '2021-01-01' 
+     AND id_dealer IN (SELECT id_dealer FROM dealers WHERE address LIKE '%Москва%')
+     AND id_car IN (SELECT id_car FROM marks WHERE category = 'Отечественные автомобили')
+     AND type = 'Отдано покупателю'))
+'''
 
-print(f"Прирост: {result}")
+result = pd.read_sql_query(query, conn)
+print(result.iloc[0, 0])
+
+conn.close()
